@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MyList server v8 — runs on Karthi's Raspberry Pi.
+"""MyList server v9 — runs on Karthi's Raspberry Pi.
 
 Serves a phone-friendly web app (home-screen icon, manifest) for
 adding links, VERIFIES each pasted link before it joins the list
@@ -27,7 +27,20 @@ omitted; size is the file size in bytes, learned when the link
 is verified — v8. The page shows it as a chip next to the codec
 chip, alongside audio/format chips parsed from the file name,
 and a background pass backfills sizes for older entries).
+v9 adds a SPEED CHECK on add and on Re-verify: HubCloud links
+are resolved to their mirror servers (the same walk the
+CloudStream plugin does), each server is sampled for a few
+seconds from the Pi — the home network's own vantage point —
+and ffprobe reads the file's real bitrate, so the card can
+carry a speed chip (green / amber / red with a warning mark)
+showing whether the fastest mirror can actually feed the
+movie without buffering. Results live in speeds.json next to
+this script, keyed by address; a background pass tests older
+entries at startup.
 """
+import base64
+import http.cookiejar
+import subprocess
 import hashlib
 import hmac
 import html
@@ -484,6 +497,337 @@ def size_text(size):
 
 
 # ---------------------------------------------------------------
+# Speed check (v9): resolve mirrors, sample each, compare with
+# the file's real bitrate from ffprobe.
+# ---------------------------------------------------------------
+
+SPEEDS_FILE = os.path.join(BASE, "speeds.json")
+_speeds_lock = threading.Lock()
+
+
+def load_speeds():
+    try:
+        with open(SPEEDS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def store_speed(url, record):
+    with _speeds_lock:
+        data = load_speeds()
+        if record is None:
+            data.pop(url, None)
+        else:
+            data[url] = record
+        tmp = SPEEDS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, SPEEDS_FILE)
+
+
+def _opener(no_redirect=False):
+    cj = http.cookiejar.CookieJar()
+    handlers = [urllib.request.HTTPCookieProcessor(cj)]
+    if no_redirect:
+        class _NoRedir(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg,
+                                   headers, newurl):
+                return None
+        handlers.append(_NoRedir())
+    return urllib.request.build_opener(*handlers)
+
+
+def _get(opener, url, referer=None, timeout=15):
+    headers = dict(UA)
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
+    with opener.open(req, timeout=timeout) as r:
+        return r.status, r.headers, r.read(), r.url
+
+
+def _server_name(text):
+    t = re.sub(r"\s+", " ", text or "").strip()
+    m = re.search(r"\[(.*?)\]", t)
+    if m:
+        t = m.group(1)
+    low = t.lower()
+    for key, label in (("fsl", "FSL"), ("10gbps", "10Gbps"),
+                       ("buzz", "Buzz"), ("pixel", "Pixel"),
+                       ("s3", "S3"), ("mega", "Mega")):
+        if key in low:
+            return label
+    return t[:24] or "Server"
+
+
+def resolve_servers(url):
+    """[(name, stream_url)] for the mirrors behind a list URL —
+    the same walk the CloudStream plugin does for HubCloud.
+    Servers that cannot be turned into a byte stream from a
+    plain client (Buzz's script gate, pixeldrain.dev) are
+    skipped; an empty list means untestable."""
+    low = url.lower()
+    host = urlparse(url).netloc.lower()
+    try:
+        if "hubdrive" in host:
+            _, _, body, _ = _get(_opener(), url)
+            text = body.decode("utf-8", "replace")
+            m = re.search(r"https?://[^\s\"'<>]*hubcloud[^\s\"'<>]*"
+                          r"(?:drive|video)/[A-Za-z0-9]+", text)
+            return resolve_servers(m.group(0)) if m else []
+        if "hubcloud" in host and ("/drive/" in low or
+                                   "/video/" in low):
+            opener = _opener()
+            _, _, body, _ = _get(opener, url)
+            text = body.decode("utf-8", "replace")
+            m = (re.search(r'id="download"[^>]*href="([^"]+)"',
+                           text) or
+                 re.search(r'href="([^"]+)"[^>]*id="download"',
+                           text))
+            if not m:
+                return []
+            gamer = m.group(1)
+            if not gamer.startswith("http"):
+                base = re.match(r"^(https?://[^/]+)", url).group(1)
+                gamer = base + "/" + gamer.lstrip("/")
+            _, _, gbody, _ = _get(opener, gamer)
+            gtext = gbody.decode("utf-8", "replace")
+            out = []
+            anchors = re.findall(
+                r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+                gtext, re.S)
+            for href, atext in anchors:
+                label = re.sub(r"<[^>]+>", " ",
+                               atext).strip()
+                llow = label.lower()
+                if "download" not in llow and \
+                        "watch online" not in llow:
+                    continue
+                name = _server_name(label)
+                hlow = href.lower()
+                if "buzz" in hlow or "fuckingfast" in hlow:
+                    try:
+                        req = urllib.request.Request(
+                            href.rstrip("/") + "/download",
+                            headers={**UA, "Referer": href})
+                        with _opener(no_redirect=True).open(
+                                req, timeout=12) as r:
+                            direct = r.headers.get("hx-redirect")
+                    except urllib.error.HTTPError as e:
+                        direct = e.headers.get("hx-redirect")
+                    except Exception:
+                        direct = None
+                    out.append((name, direct))
+                    continue
+                if "pixeldrain.com" in hlow and "/u/" in hlow:
+                    fid = (href.split("/u/")[1].split("/")[0]
+                           .split("?")[0])
+                    out.append((name, "https://pixeldrain.com"
+                                      "/api/file/" + fid))
+                    continue
+                if "pixeldrain" in hlow:
+                    out.append((name, None))
+                    continue
+                if "?u=" in hlow and "watch" in label.lower():
+                    try:
+                        token = href.split("?u=")[1].split("&")[0]
+                        decoded = base64.b64decode(
+                            token + "=" * (-len(token) % 4)
+                        ).decode("utf-8", "replace")
+                        if decoded.startswith("http"):
+                            out.append((name, decoded))
+                    except Exception:
+                        pass
+                    continue
+                if "pixel." in hlow:
+                    try:
+                        _, ph, _, pfinal = _get(opener, href,
+                                                referer=gamer,
+                                                timeout=12)
+                        ctype = (ph.get("Content-Type") or "")
+                        stream = None
+                        if "dl.php?link=" in pfinal:
+                            # Interstitial wrapping the real file
+                            # address (a signed Google host).
+                            q = urllib.parse.urlparse(
+                                pfinal).query
+                            link = urllib.parse.parse_qs(
+                                q).get("link", [""])[0]
+                            if link.startswith("http"):
+                                stream = link
+                        elif pfinal != href and (
+                                ".mkv" in pfinal.lower() or
+                                ".mp4" in pfinal.lower() or
+                                ctype.startswith("video")):
+                            stream = pfinal
+                        out.append((name, stream))
+                    except Exception:
+                        out.append((name, None))
+                    continue
+                out.append((name, href))
+            seen = set()
+            uniq = []
+            for name, su in out:
+                if su is None or su not in seen:
+                    if su is not None:
+                        seen.add(su)
+                    uniq.append((name, su))
+            return uniq[:5]
+        if "pixeldrain.com" in host and "/u/" in low:
+            fid = (url.split("/u/")[1].split("/")[0].split("?")[0])
+            return [("Pixeldrain",
+                     "https://pixeldrain.com/api/file/" + fid)]
+        if "googleusercontent.com" in host:
+            return [(host.replace("www.", ""), url)]
+        path = urlparse(url).path.lower()
+        if path.endswith((".mkv", ".mp4", ".avi", ".mov", ".webm")):
+            return [(host.replace("www.", ""), url)]
+    except Exception:
+        return []
+    return []
+
+
+def measure_speed(url, seconds=5.0, cap=10_000_000):
+    """Mbps from a timed ranged read, or None."""
+    headers = dict(UA)
+    headers["Range"] = "bytes=0-"
+    req = urllib.request.Request(url, headers=headers)
+    total = 0
+    start = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            while True:
+                chunk = r.read(262144)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total >= cap or \
+                        time.monotonic() - start >= seconds:
+                    break
+    except Exception:
+        if total == 0:
+            return None
+    elapsed = time.monotonic() - start
+    if elapsed <= 0 or total < 50_000:
+        return None
+    return total * 8 / elapsed / 1_000_000.0
+
+
+def probe_need(stream_url):
+    """The file's average bitrate in Mbps, via ffprobe with a
+    small probe (a full probe crawls on a slow server)."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-probesize", "300000",
+             "-analyzeduration", "300000",
+             "-headers", "User-Agent: Mozilla/5.0\r\n",
+             "-show_format", "-of", "json", stream_url],
+            capture_output=True, text=True, timeout=35)
+        fmt = json.loads(out.stdout).get("format", {})
+        if fmt.get("bit_rate"):
+            return int(fmt["bit_rate"]) / 1_000_000.0
+        if fmt.get("duration") and fmt.get("size"):
+            return int(fmt["size"]) * 8 / \
+                float(fmt["duration"]) / 1_000_000.0
+    except Exception:
+        pass
+    return None
+
+
+def mbps_text(value):
+    if value is None:
+        return "—"
+    if value >= 10:
+        return str(int(round(value))) + "M"
+    return ("%.1f" % value).rstrip("0").rstrip(".") + "M"
+
+
+def speedtest(url):
+    """Resolve, probe and sample; store and return the record,
+    or None when the link could not be resolved at all."""
+    servers = resolve_servers(url)
+    if not servers:
+        if "gofile" in url.lower():
+            rec = {"best": None, "bestName": "", "need": None,
+                   "verdict": "untestable", "servers": {},
+                   "at": int(time.time())}
+            store_speed(url, rec)
+            return rec
+        return None
+    streams = [(n, u) for n, u in servers if u]
+    need = None
+    for _, stream_url in streams[:2]:
+        need = probe_need(stream_url)
+        if need:
+            break
+    results = {}
+    for name, stream_url in servers:
+        results[name] = measure_speed(stream_url) \
+            if stream_url else None
+    measured = {k: v for k, v in results.items() if v}
+    if measured:
+        best_name = max(measured, key=measured.get)
+        best = measured[best_name]
+        if need:
+            ratio = best / need
+            verdict = "ok" if ratio >= 2 else \
+                "tight" if ratio >= 1.15 else "slow"
+        else:
+            verdict = "unknown"
+    else:
+        best_name, best, verdict = "", None, "unknown"
+    rec = {"best": round(best, 2) if best else None,
+           "bestName": best_name,
+           "need": round(need, 2) if need else None,
+           "verdict": verdict,
+           "servers": {k: (round(v, 2) if v else None)
+                       for k, v in results.items()},
+           "at": int(time.time())}
+    store_speed(url, rec)
+    return rec
+
+
+def speed_summary(rec):
+    if not rec:
+        return ""
+    if rec.get("verdict") == "untestable":
+        return "speed not testable for this host"
+    parts = []
+    for name, value in (rec.get("servers") or {}).items():
+        parts.append(name + " " + mbps_text(value))
+    text = " · ".join(parts)
+    if rec.get("best"):
+        text += " — fastest " + mbps_text(rec["best"])
+        if rec.get("need"):
+            text += " vs needed " + mbps_text(rec["need"])
+        text += {"ok": " — should play fine",
+                 "tight": " — tight, may buffer in heavy scenes",
+                 "slow": " — too slow, will buffer",
+                 "unknown": ""}.get(rec.get("verdict") or "", "")
+    return text
+
+
+def backfill_speeds():
+    """Speed-test entries that have no record yet (background
+    thread at startup, sequential on purpose)."""
+    try:
+        speeds = load_speeds()
+        for e in load_links():
+            url = split_entry(e)[0]
+            if url not in speeds:
+                try:
+                    if speedtest(url):
+                        speeds = load_speeds()
+                except Exception:
+                    pass
+                time.sleep(1)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------
 # App icon (drawn, no image files needed)
 # ---------------------------------------------------------------
 
@@ -536,7 +880,7 @@ MANIFEST = json.dumps({
 })
 
 SW = (
-    "const C='mylist-v8.1';"
+    "const C='mylist-v9';"
     "self.addEventListener('install',e=>{e.waitUntil("
     "caches.open(C).then(c=>c.addAll(['/',"
     "'/manifest.webmanifest','/icon-192.png','/icon-512.png']))"
@@ -608,6 +952,9 @@ overflow:hidden;word-break:break-word}
 .chip{background:var(--card2);border:1px solid var(--line);
 color:var(--mut);font-size:.72rem;padding:.16em .55em;
 border-radius:999px}
+.chip.spd-ok{color:#7dd87d;border-color:#2e4a2e}
+.chip.spd-tight{color:#ffd97d;border-color:#4a4028}
+.chip.spd-slow{color:#ff8080;border-color:#54302e}
 .url{color:var(--dim);font-size:.75rem;margin-top:6px;
 white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ctrl{display:flex;gap:8px;margin-top:10px}
@@ -701,6 +1048,11 @@ function extChip(t){
   var m=(t||"").match(/\.(mkv|mp4|avi|mov|webm)\s*$/i);
   return m?m[1].toUpperCase():"";
 }
+function fmtMbps(v){
+  if(!v) return "";
+  if(v>=10) return Math.round(v)+"M";
+  return (Math.round(v*10)/10)+"M";
+}
 function card(it, i){
   var d=document.createElement("div"); d.className="item";
   if(it.poster){
@@ -720,12 +1072,19 @@ function card(it, i){
   var sz=fmtSize(it.size); if(sz) cs.push(sz);
   var au=audioChip(it.title); if(au) cs.push(au);
   var ex=extChip(it.title); if(ex) cs.push(ex);
-  if(cs.length){
+  if(cs.length || it.speed){
     var meta=document.createElement("div"); meta.className="meta";
     cs.forEach(function(c){
       var s=document.createElement("span"); s.className="chip";
       s.textContent=c; meta.appendChild(s);
     });
+    if(it.speed && it.speed.best){
+      var sp=document.createElement("span");
+      sp.className="chip spd-"+(it.speed.verdict||"unknown");
+      sp.textContent="\u2193"+fmtMbps(it.speed.best)+
+        (it.speed.verdict==="slow"?" \u26a0":"");
+      meta.appendChild(sp);
+    }
     main.appendChild(meta);
   }
   var u=document.createElement("div"); u.className="url";
@@ -820,9 +1179,10 @@ function recheck(i, btn, out){
   .then(function(res){
     btn.disabled=false; btn.textContent=old;
     if(res.alive){
-      out.textContent="\u2713 Alive - "+(res.detail||"link is working");
+      out.textContent="\u2713 Alive - "+(res.detail||"link is working")+
+        (res.size?" \u00b7 "+res.size:"")+
+        (res.speed?" \u00b7 "+res.speed:"");
       out.className="vstat ok";
-      refresh();
     } else {
       out.textContent="\u2717 Dead - "+
         (res.detail||res.error||"link did not answer");
@@ -851,7 +1211,9 @@ function(ev){
   var u=document.getElementById("url").value.trim();
   if(!u) return;
   var btn=document.getElementById("addbtn");
-  btn.disabled=true; setStatus("Checking the link...", true);
+  btn.disabled=true;
+  setStatus("Checking the link and testing speed - " +
+    "this can take up to a minute...", true);
   fetch("/add",{method:"POST",
     headers:{"Content-Type":"application/x-www-form-urlencoded"},
     body:"url="+encodeURIComponent(u)+
@@ -861,7 +1223,8 @@ function(ev){
   .then(function(res){
     btn.disabled=false;
     if(res.ok){
-      setStatus("Added: "+esc(pretty(res.title)), true);
+      setStatus("Added: "+esc(pretty(res.title))+
+        (res.speed?" - "+esc(res.speed):""), true);
       document.getElementById("url").value="";
     } else {
       setStatus("Not added: "+esc(res.error||"unknown error"), false);
@@ -1111,11 +1474,19 @@ class Handler(BaseHTTPRequestHandler):
             if not self._gate(api=True):
                 return
             items = []
+            speeds = load_speeds()
             for e in load_links():
                 url, _, poster, category, size = split_entry(e)
+                rec = speeds.get(url) or {}
+                speed = None
+                if rec.get("best"):
+                    speed = {"best": rec["best"],
+                             "need": rec.get("need"),
+                             "verdict": rec.get("verdict")}
                 items.append({"url": url, "title": display_title(e),
                               "poster": poster, "category": category,
-                              "size": int(size) if size else None})
+                              "size": int(size) if size else None,
+                              "speed": speed})
             self._json(items)
             return
         if not self._gate():
@@ -1157,10 +1528,15 @@ class Handler(BaseHTTPRequestHandler):
             links.append(join_entry(url, title, poster, category,
                                     str(size) if size else ""))
             save_links(links)
+            speed = ""
+            try:
+                speed = speed_summary(speedtest(url))
+            except Exception:
+                speed = ""
             self._json({"ok": True,
                         "title": title or display_title(url),
                         "poster": poster, "category": category,
-                        "size": size_text(size)})
+                        "size": size_text(size), "speed": speed})
             return
         if path == "/categorize":
             try:
@@ -1181,6 +1557,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 idx = int((form.get("index") or ["-1"])[0])
                 if 0 <= idx < len(links):
+                    store_speed(split_entry(links[idx])[0], None)
                     del links[idx]
                     save_links(links)
             except ValueError:
@@ -1207,9 +1584,15 @@ class Handler(BaseHTTPRequestHandler):
                     links[idx] = join_entry(url, otitle, poster,
                                             category, str(size))
                     save_links(links)
+                speed = ""
+                try:
+                    speed = speed_summary(speedtest(url))
+                except Exception:
+                    speed = ""
                 self._json({"ok": True, "alive": True,
                             "detail": title or "Link is working",
-                            "size": size_text(size)})
+                            "size": size_text(size),
+                            "speed": speed})
             return
         self._json({"ok": False, "error": "unknown path"}, 404)
 
@@ -1220,4 +1603,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     threading.Thread(target=backfill_posters, daemon=True).start()
     threading.Thread(target=backfill_sizes, daemon=True).start()
+    threading.Thread(target=backfill_speeds, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
