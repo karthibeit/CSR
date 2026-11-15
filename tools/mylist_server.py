@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MyList server v6 — runs on Karthi's Raspberry Pi.
+"""MyList server v8 — runs on Karthi's Raspberry Pi.
 
 Serves a phone-friendly web app (home-screen icon, manifest) for
 adding links, VERIFIES each pasted link before it joins the list
@@ -22,7 +22,11 @@ from the page itself, stored only as a salted hash — or carry
 the CloudStream plugin's app token (a random secret in a file
 next to this script, sent as a header by the plugin).
 Data file: links.txt next to this script, one entry per line —
-address|title|poster|category (trailing fields may be omitted).
+address|title|poster|category|size (trailing fields may be
+omitted; size is the file size in bytes, learned when the link
+is verified — v8. The page shows it as a chip next to the codec
+chip, alongside audio/format chips parsed from the file name,
+and a background pass backfills sizes for older entries).
 """
 import hashlib
 import hmac
@@ -86,12 +90,18 @@ def split_entry(entry):
     title = parts[1].strip() if len(parts) > 1 else ""
     poster = parts[2].strip() if len(parts) > 2 else ""
     category = clean_category(parts[3]) if len(parts) > 3 else "movie"
-    return url, title, poster, category
+    size = ""
+    if len(parts) > 4 and parts[4].strip().isdigit():
+        size = parts[4].strip()
+    return url, title, poster, category, size
 
 
-def join_entry(url, title, poster, category="movie"):
+def join_entry(url, title, poster, category="movie", size=""):
+    size = str(size) if str(size).isdigit() and int(size) > 0 else ""
     parts = [url, title or "", poster or "", clean_category(category)]
-    if parts[3] == "movie":
+    if size:
+        parts.append(size)
+    elif parts[3] == "movie":
         parts.pop()
     while len(parts) > 1 and not parts[-1]:
         parts.pop()
@@ -99,7 +109,7 @@ def join_entry(url, title, poster, category="movie"):
 
 
 def display_title(entry):
-    url, title, _, _ = split_entry(entry)
+    url, title, _, _, _ = split_entry(entry)
     if title:
         return title
     tail = unquote(url.split("?")[0].rstrip("/").rsplit("/", 1)[-1])
@@ -293,7 +303,7 @@ def backfill_posters():
     try:
         wanted = {}
         for e in load_links():
-            url, title, poster, _ = split_entry(e)
+            url, title, poster, _, _ = split_entry(e)
             if not poster:
                 p = fetch_poster(display_title(e))
                 if p:
@@ -304,9 +314,39 @@ def backfill_posters():
         changed = False
         out = []
         for e in links:
-            url, title, poster, category = split_entry(e)
+            url, title, poster, category, size = split_entry(e)
             if not poster and url in wanted:
-                e = join_entry(url, title, wanted[url], category)
+                e = join_entry(url, title, wanted[url], category, size)
+                changed = True
+            out.append(e)
+        if changed:
+            save_links(out)
+    except Exception:
+        pass
+
+
+def backfill_sizes():
+    """Learn file sizes for entries that lack one (background
+    thread at startup; merges by address like the poster pass,
+    so it cannot clobber adds/deletes that happen meanwhile)."""
+    try:
+        wanted = {}
+        for e in load_links():
+            url, _, _, _, size = split_entry(e)
+            if not size:
+                _, got, error = verify(url)
+                if not error and got:
+                    wanted[url] = str(got)
+        if not wanted:
+            return
+        links = load_links()
+        changed = False
+        out = []
+        for e in links:
+            url, title, poster, category, size = split_entry(e)
+            if not size and url in wanted:
+                e = join_entry(url, title, poster, category,
+                               wanted[url])
                 changed = True
             out.append(e)
         if changed:
@@ -335,9 +375,33 @@ def page_title(text):
     return html.unescape(m.group(1)).strip()
 
 
+def size_from_text(text):
+    """First '20.76 GB'-style size on a page, in bytes (the
+    HubCloud drive page shows exactly one)."""
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(GB|MB|KB)", text, re.I)
+    if not m:
+        return None
+    mult = {"GB": 1024 ** 3, "MB": 1024 ** 2, "KB": 1024}[
+        m.group(2).upper()]
+    return int(float(m.group(1)) * mult)
+
+
+def size_from_headers(headers):
+    cr = headers.get("Content-Range") or ""
+    m = re.search(r"/(\d+)\s*$", cr)
+    if m:
+        return int(m.group(1))
+    cl = headers.get("Content-Length")
+    if cl and cl.isdigit():
+        return int(cl)
+    return None
+
+
 def verify(url):
-    """Returns (title, error): title is a display name or None,
-    error is a human-readable reason or None when the link is good."""
+    """Returns (title, size, error): title is a display name or
+    None, size the file size in bytes or None when the host does
+    not reveal one, error a human-readable reason or None when
+    the link is good."""
     low = url.lower()
     host = urlparse(url).netloc.lower()
     try:
@@ -346,18 +410,30 @@ def verify(url):
             text = body.decode("utf-8", "replace")
             title = page_title(text)
             if "just a moment" in title.lower():
-                return None, ("HubCloud answered with a Cloudflare "
-                              "check - could not verify the link")
+                return None, None, ("HubCloud answered with a "
+                                    "Cloudflare check - could not "
+                                    "verify the link")
             if 'id="download"' not in text:
-                return None, ("HubCloud page has no download button "
-                              "- the link looks dead")
-            return (title or None), None
+                return None, None, ("HubCloud page has no download "
+                                    "button - the link looks dead")
+            return (title or None), size_from_text(text), None
         if "hubdrive" in host:
             status, headers, body = fetch(url)
             text = body.decode("utf-8", "replace")
             if "hubcloud" not in text.lower():
-                return None, "HubDrive page did not lead to HubCloud"
-            return (page_title(text) or None), None
+                return None, None, ("HubDrive page did not lead "
+                                    "to HubCloud")
+            size = None
+            m = re.search(r"https?://[^\s\"'<>]*hubcloud[^\s\"'<>]*"
+                          r"(?:drive|video)/[A-Za-z0-9]+", text)
+            if m:
+                try:
+                    _, hbody = fetch(m.group(0))[1:]
+                    size = size_from_text(
+                        hbody.decode("utf-8", "replace"))
+                except Exception:
+                    size = None
+            return (page_title(text) or None), size, None
         if "pixeldrain.com" in host and "/u/" in low:
             fid = (url.split("/u/")[1].split("/")[0]
                    .split("?")[0])
@@ -365,8 +441,11 @@ def verify(url):
                 "https://pixeldrain.com/api/file/" + fid + "/info")
             info = json.loads(body.decode("utf-8", "replace"))
             if info.get("success"):
-                return info.get("name"), None
-            return None, "Pixeldrain says this file does not exist"
+                size = info.get("size")
+                return info.get("name"), \
+                    (int(size) if size else None), None
+            return None, None, ("Pixeldrain says this file does "
+                                "not exist")
         path = urlparse(url).path.lower()
         if path.endswith((".mkv", ".mp4", ".m3u8", ".avi", ".mov",
                           ".webm")):
@@ -377,18 +456,31 @@ def verify(url):
             if status in (200, 206):
                 tail = unquote(url.split("?")[0].rstrip("/")
                                .rsplit("/", 1)[-1])
-                return (tail or None), None
-            return None, "File server answered " + str(status)
+                return (tail or None), size_from_headers(headers), None
+            return None, None, "File server answered " + str(status)
         status, headers, body = fetch(url, ranged=True)
         if status in (200, 206):
             text = body.decode("utf-8", "replace")
-            return (page_title(text) or None), None
-        return None, "Site answered " + str(status)
+            return (page_title(text) or None), None, None
+        return None, None, "Site answered " + str(status)
     except urllib.error.HTTPError as e:
-        return None, "Site answered " + str(e.code)
+        return None, None, "Site answered " + str(e.code)
     except Exception as e:
-        return None, "Could not reach the link (" + \
+        return None, None, "Could not reach the link (" + \
             e.__class__.__name__ + ")"
+
+
+def size_text(size):
+    """Bytes -> '20.76 GB' style text for API responses."""
+    if not size:
+        return ""
+    size = float(size)
+    for power, unit in ((3, "GB"), (2, "MB"), (1, "KB")):
+        value = size / (1024 ** power)
+        if value >= 1:
+            return ("%.2f" % value).rstrip("0").rstrip(".") + \
+                " " + unit
+    return str(int(size)) + " B"
 
 
 # ---------------------------------------------------------------
@@ -444,7 +536,7 @@ MANIFEST = json.dumps({
 })
 
 SW = (
-    "const C='mylist-v7';"
+    "const C='mylist-v8.1';"
     "self.addEventListener('install',e=>{e.waitUntil("
     "caches.open(C).then(c=>c.addAll(['/',"
     "'/manifest.webmanifest','/icon-192.png','/icon-512.png']))"
@@ -584,6 +676,31 @@ function chips(t){
   else if(/h\.?264/i.test(t)) out.push("H.264");
   return out;
 }
+function fmtSize(b){
+  if(!b) return "";
+  var units=[["GB",1073741824],["MB",1048576],["KB",1024]];
+  for(var i=0;i<units.length;i++){
+    if(b>=units[i][1])
+      return (Math.round(b/units[i][1]*100)/100)+" "+units[i][0];
+  }
+  return b+" B";
+}
+function audioChip(t){
+  t=t||"";
+  if(/ddp\s?5[ .]?1|dd\+?\s?5\.1/i.test(t)) return "DDP 5.1";
+  if(/truehd/i.test(t)) return "TrueHD";
+  if(/dts[- ]?hd/i.test(t)) return "DTS-HD";
+  if(/dts/i.test(t)) return "DTS";
+  if(/atmos/i.test(t)) return "Atmos";
+  if(/ddp|dd\+|eac-?3/i.test(t)) return "DD+";
+  if(/aac/i.test(t)) return "AAC";
+  if(/ac-?3/i.test(t)) return "AC3";
+  return "";
+}
+function extChip(t){
+  var m=(t||"").match(/\.(mkv|mp4|avi|mov|webm)\s*$/i);
+  return m?m[1].toUpperCase():"";
+}
 function card(it, i){
   var d=document.createElement("div"); d.className="item";
   if(it.poster){
@@ -600,6 +717,9 @@ function card(it, i){
   ttl.textContent=pretty(it.title); ttl.title=it.title;
   main.appendChild(ttl);
   var cs=chips(it.title);
+  var sz=fmtSize(it.size); if(sz) cs.push(sz);
+  var au=audioChip(it.title); if(au) cs.push(au);
+  var ex=extChip(it.title); if(ex) cs.push(ex);
   if(cs.length){
     var meta=document.createElement("div"); meta.className="meta";
     cs.forEach(function(c){
@@ -702,6 +822,7 @@ function recheck(i, btn, out){
     if(res.alive){
       out.textContent="\u2713 Alive - "+(res.detail||"link is working");
       out.className="vstat ok";
+      refresh();
     } else {
       out.textContent="\u2717 Dead - "+
         (res.detail||res.error||"link did not answer");
@@ -991,9 +1112,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             items = []
             for e in load_links():
-                url, _, poster, category = split_entry(e)
+                url, _, poster, category, size = split_entry(e)
                 items.append({"url": url, "title": display_title(e),
-                              "poster": poster, "category": category})
+                              "poster": poster, "category": category,
+                              "size": int(size) if size else None})
             self._json(items)
             return
         if not self._gate():
@@ -1026,17 +1148,19 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": False,
                                 "error": "Already in your list"}, 409)
                     return
-            title, error = verify(url)
+            title, size, error = verify(url)
             if error:
                 self._json({"ok": False, "error": error}, 422)
                 return
             poster = fetch_poster(title or display_title(url))
             category = clean_category((form.get("category") or [""])[0])
-            links.append(join_entry(url, title, poster, category))
+            links.append(join_entry(url, title, poster, category,
+                                    str(size) if size else ""))
             save_links(links)
             self._json({"ok": True,
                         "title": title or display_title(url),
-                        "poster": poster, "category": category})
+                        "poster": poster, "category": category,
+                        "size": size_text(size)})
             return
         if path == "/categorize":
             try:
@@ -1044,8 +1168,10 @@ class Handler(BaseHTTPRequestHandler):
                 category = clean_category(
                     (form.get("category") or [""])[0])
                 if 0 <= idx < len(links):
-                    url, title, poster, _ = split_entry(links[idx])
-                    links[idx] = join_entry(url, title, poster, category)
+                    url, title, poster, _, size = \
+                        split_entry(links[idx])
+                    links[idx] = join_entry(url, title, poster,
+                                            category, size)
                     save_links(links)
             except ValueError:
                 pass
@@ -1070,14 +1196,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False,
                             "error": "no such entry"}, 400)
                 return
-            url = split_entry(links[idx])[0]
-            title, error = verify(url)
+            url, otitle, poster, category, osize = \
+                split_entry(links[idx])
+            title, size, error = verify(url)
             if error:
                 self._json({"ok": True, "alive": False,
                             "detail": error})
             else:
+                if size and str(size) != osize:
+                    links[idx] = join_entry(url, otitle, poster,
+                                            category, str(size))
+                    save_links(links)
                 self._json({"ok": True, "alive": True,
-                            "detail": title or "Link is working"})
+                            "detail": title or "Link is working",
+                            "size": size_text(size)})
             return
         self._json({"ok": False, "error": "unknown path"}, 404)
 
@@ -1087,4 +1219,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=backfill_posters, daemon=True).start()
+    threading.Thread(target=backfill_sizes, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
