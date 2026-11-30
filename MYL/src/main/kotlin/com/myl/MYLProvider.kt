@@ -699,6 +699,8 @@ class MYLProvider : MainAPI() {
                                         cap.url,
                                         if (cap.isHls) {
                                             ExtractorLinkType.M3U8
+                                        } else if (cap.isDash) {
+                                            ExtractorLinkType.DASH
                                         } else {
                                             ExtractorLinkType.VIDEO
                                         }

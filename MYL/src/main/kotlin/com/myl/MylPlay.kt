@@ -9,8 +9,10 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -43,7 +45,21 @@ object MylPlay {
     data class Capture(
         val url: String,
         val isHls: Boolean,
-        val cookie: String
+        val cookie: String,
+        val isDash: Boolean = false
+    )
+
+    // One JavaScript probe of the loaded page: where it is,
+    // what it calls itself, whether a video element exists yet
+    // and what text it shows. This is what the diag lines report
+    // when a page will not hand over a stream.
+    private data class Probe(
+        val url: String,
+        val title: String,
+        val hasVideo: Boolean,
+        val videoSrc: String,
+        val readyState: String,
+        val text: String
     )
 
     private val sessionMutex = Mutex()
@@ -60,7 +76,16 @@ object MylPlay {
     private var capturedFile: String? = null
 
     @Volatile
+    private var capturedDash: String? = null
+
+    @Volatile
     private var pageSettledAt = 0L
+
+    @Volatile
+    private var probeRaw: String? = null
+
+    @Volatile
+    private var lastPageError: String? = null
 
     private fun hostOf(url: String): String =
         runCatching { URI(url).host }.getOrNull() ?: url
@@ -103,9 +128,57 @@ object MylPlay {
         val path = low.substringBefore('?')
         if (path.endsWith(".m3u8") || low.contains(".m3u8?")) {
             if (capturedHls == null) capturedHls = url
+        } else if (path.endsWith(".mpd") || low.contains(".mpd?")) {
+            if (capturedDash == null) capturedDash = url
         } else if (path.endsWith(".mp4") || path.endsWith(".mkv")) {
             if (capturedFile == null) capturedFile = url
         }
+    }
+
+    private val PROBE_JS = """
+        (function(){try{
+        var v=document.querySelector('video');
+        var tx='';
+        try{tx=(document.body&&document.body.innerText||'')
+            .replace(/\s+/g,' ').slice(0,90)}catch(e){}
+        var f=[location.href,document.title||'',v?'1':'0',
+            v?(v.currentSrc||v.src||''):'',
+            v?(''+v.readyState):'',tx];
+        return f.map(function(x){
+            return encodeURIComponent(x)}).join('|');
+        }catch(e){return ''}})()
+    """.trimIndent()
+
+    private val PLAY_JS = """
+        (function(){try{
+        var v=document.querySelector('video');
+        if(v){var p=v.play();
+            if(p&&p.catch){p.catch(function(){})}}
+        var sels=['.jw-icon-display','.vjs-big-play-button',
+            '.play_button','.play-button','#play',
+            '[class*="big-play"]'];
+        for(var i=0;i<sels.length;i++){
+            var b=document.querySelector(sels[i]);
+            if(b){b.click();break}}
+        return 'ok'}catch(e){return 'err'}})()
+    """.trimIndent()
+
+    private fun parseProbe(raw: String?): Probe? {
+        if (raw.isNullOrBlank()) return null
+        val unq = raw.trim().removeSurrounding("\"")
+        if (unq.isBlank() || unq == "null") return null
+        val parts = unq.split("|")
+        if (parts.size < 6) return null
+        fun dec(s: String): String =
+            try {
+                java.net.URLDecoder.decode(s, "UTF-8")
+            } catch (e: Exception) {
+                s
+            }
+        return Probe(
+            dec(parts[0]), dec(parts[1]), parts[2] == "1",
+            dec(parts[3]), parts[4], dec(parts[5])
+        )
     }
 
     // Open the page in the session browser view and capture the
@@ -124,7 +197,10 @@ object MylPlay {
         sessionCancelled.set(false)
         capturedHls = null
         capturedFile = null
+        capturedDash = null
         pageSettledAt = 0L
+        probeRaw = null
+        lastPageError = null
         setStatus("Opening the page — checks on it solve themselves…")
         withContext(Dispatchers.Main) {
             runCatching { wv.loadUrl(pageUrl) }
@@ -132,6 +208,11 @@ object MylPlay {
         val deadline = System.currentTimeMillis() + timeoutMs
         var taps = 0
         var lastTap = 0L
+        var plays = 0
+        var lastPlay = 0L
+        var lastProbeAt = 0L
+        var lastProbeSig = ""
+        var lastErr = ""
         while (System.currentTimeMillis() < deadline) {
             if (sessionCancelled.get()) {
                 diag.add("play: cancelled")
@@ -144,6 +225,80 @@ object MylPlay {
                     hls, true,
                     cookiesFor(hls).ifBlank { cookiesFor(pageUrl) }
                 )
+            }
+            capturedDash?.let { dash ->
+                diag.add("play: captured DASH from " + hostOf(dash))
+                return Capture(
+                    dash, false,
+                    cookiesFor(dash).ifBlank { cookiesFor(pageUrl) },
+                    isDash = true
+                )
+            }
+            lastPageError?.let { err ->
+                if (err != lastErr) {
+                    lastErr = err
+                    diag.add("play: page error — $err")
+                }
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastProbeAt > 5000) {
+                lastProbeAt = now
+                withContext(Dispatchers.Main) {
+                    runCatching {
+                        wv.evaluateJavascript(PROBE_JS) { value ->
+                            probeRaw = value
+                        }
+                    }
+                }
+            }
+            val probe = parseProbe(probeRaw)
+            if (probe != null) {
+                val sig = probe.url + "|" + probe.title + "|" +
+                    probe.hasVideo + "|" + probe.videoSrc + "|" +
+                    probe.text
+                if (sig != lastProbeSig) {
+                    lastProbeSig = sig
+                    diag.add(
+                        "play: probe — at " + hostOf(probe.url) +
+                            ", title \"" + probe.title.take(40) +
+                            "\", video " +
+                            (if (probe.hasVideo) {
+                                "yes (state " + probe.readyState + ")"
+                            } else {
+                                "none yet"
+                            }) +
+                            (if (probe.text.isNotBlank()) {
+                                ", page says: " + probe.text
+                            } else {
+                                ""
+                            })
+                    )
+                    setStatus(
+                        "Page: " +
+                            (probe.title.ifBlank { hostOf(probe.url) }) +
+                            " — " +
+                            (if (probe.hasVideo) {
+                                "player found, waiting for its stream…"
+                            } else {
+                                "no player yet, still waiting…"
+                            })
+                    )
+                }
+                if (probe.hasVideo &&
+                    now - lastPlay > 12000 && plays < 5
+                ) {
+                    // A player is on the page but has not asked
+                    // for a stream: press play from inside the
+                    // page, which reaches buttons a tap cannot.
+                    lastPlay = now
+                    plays++
+                    withContext(Dispatchers.Main) {
+                        runCatching {
+                            wv.evaluateJavascript(PLAY_JS, null)
+                        }
+                    }
+                    diag.add("play: pressed play in the page ($plays)")
+                }
             }
             val settled = pageSettledAt
             if (settled > 0L &&
@@ -222,6 +377,14 @@ object MylPlay {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.mediaPlaybackRequiresUserGesture = false
+                    settings.mixedContentMode =
+                        WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    // Page checks keep their pass cookies on
+                    // their own domains; without third-party
+                    // cookies the check can never complete.
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance()
+                        .setAcceptThirdPartyCookies(this, true)
                     setDownloadListener { url, _, _, _, _ ->
                         noteRequest(url)
                     }
@@ -368,6 +531,35 @@ object MylPlay {
                             status.text = "Page loaded — waiting " +
                                 "for its player to fetch the " +
                                 "stream…"
+                        }
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            lastPageError =
+                                (error?.description?.toString()
+                                    ?: "load error") +
+                                    " at " +
+                                    hostOf(request.url?.toString() ?: "")
+                        }
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        errorResponse: WebResourceResponse?
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            lastPageError =
+                                "HTTP " +
+                                    (errorResponse?.statusCode
+                                        ?: "?") +
+                                    " at " +
+                                    hostOf(request.url?.toString() ?: "")
                         }
                     }
                 }
