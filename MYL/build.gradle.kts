@@ -1,4 +1,5 @@
 // Use an integer for version numbers — bump it on every release.
+// v7 adds the stream-page capture fallback (MylPlay).
 version = 7
 
 cloudstream {
