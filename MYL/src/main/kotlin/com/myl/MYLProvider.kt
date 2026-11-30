@@ -685,7 +685,44 @@ class MYLProvider : MainAPI() {
                 else -> {
                     loadExtractor(data, data, subtitleCallback, counting)
                     if (emitted == 0) {
-                        diag.add("no extractor handled this address")
+                        // Last resort for player pages (e.g. the
+                        // vcdnlare page): open the page in the
+                        // browser view and capture the stream its
+                        // own player requests (MylPlay).
+                        try {
+                            val cap = MylPlay.capture(data, diag)
+                            if (cap != null) {
+                                counting.invoke(
+                                    newExtractorLink(
+                                        name,
+                                        "Stream page",
+                                        cap.url,
+                                        if (cap.isHls) {
+                                            ExtractorLinkType.M3U8
+                                        } else {
+                                            ExtractorLinkType.VIDEO
+                                        }
+                                    ) {
+                                        this.quality =
+                                            Qualities.Unknown.value
+                                        this.referer = data
+                                        if (cap.cookie.isNotBlank()) {
+                                            this.headers = mapOf(
+                                                "Cookie" to cap.cookie
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        } finally {
+                            MylPlay.endSession()
+                        }
+                    }
+                    if (emitted == 0) {
+                        diag.add(
+                            "no extractor handled this address and " +
+                                "the page view captured no stream"
+                        )
                     }
                 }
             }

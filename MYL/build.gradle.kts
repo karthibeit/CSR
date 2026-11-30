@@ -1,8 +1,8 @@
 // Use an integer for version numbers — bump it on every release.
-version = 6
+version = 7
 
 cloudstream {
-    description = "MyList — your own pasted links (HubCloud, HubDrive, Pixeldrain, direct files), served from your Raspberry Pi on the home network"
+    description = "MyList — your own pasted links (HubCloud, HubDrive, Pixeldrain, direct files, stream pages), served from your Raspberry Pi on the home network"
     authors = listOf("Karthi")
 
     /**
