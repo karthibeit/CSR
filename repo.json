@@ -1,8 +1,8 @@
 {
- "description": "Personal CloudStream plugins: 1TamilMV, TamilMV, 4KHDHub, TamilDhool, TamilGun, CastleTV, Einthusan 1080p, KMMovies, TamilYogi, XDMovies, Play4u and MyList.",
+ "description": "Personal CloudStream plugins: 1TamilMV, TamilMV, 4KHDHub, TamilDhool, TamilGun, CastleTV, Einthusan 1080p, KMMovies, TamilYogi, XDMovies, Play4u, MyList and TBS (TamilBlasters).",
  "manifestVersion": 1,
  "name": "Karthi's Plugins",
  "pluginLists": [
-  "https://cdn.jsdelivr.net/gh/karthibeit/CSR@c1868cef271447ce4dcd9d7207bc21323620e967/plugins.json"
+  "https://cdn.jsdelivr.net/gh/karthibeit/CSR@42a6cc4066ed441162e60d044f91e4da147e118f/plugins.json"
  ]
 }
