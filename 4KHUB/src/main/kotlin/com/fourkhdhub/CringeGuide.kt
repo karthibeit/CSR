@@ -175,24 +175,10 @@ object CringeGuide {
         } else {
             sb.append("✔ PARENTS GUIDE (CringeMDB) — No flagged scenes reported")
         }
-        for (scene in scenes) {
-            val start = scene.selectFirst(".sg-time strong")?.text()?.trim().orEmpty()
-            val end = scene.selectFirst(".sg-time span")?.text()?.trim()
-                ?.removePrefix("to ")?.trim().orEmpty()
-            val h3 = scene.selectFirst(".sg-body h3")
-            val intensity = h3?.selectFirst("small")?.text()?.trim().orEmpty()
-            val category = h3?.ownText()?.trim().orEmpty()
-            val desc = scene.selectFirst(".sg-body p")?.text()?.trim().orEmpty()
-            val range = if (start.isNotBlank() && end.isNotBlank()) {
-                "$start–$end"
-            } else {
-                start
-            }
-            sb.append("\n• ").append(range)
-            if (category.isNotBlank()) sb.append(" · ").append(category)
-            if (intensity.isNotBlank()) sb.append(" (").append(intensity).append(")")
-            if (desc.isNotBlank()) sb.append(" — ").append(desc)
-        }
+        // Scene-by-scene details are deliberately NOT rendered
+        // here: kids read the plot. Verdict only; the parent
+        // opens the full page via the link below (or Kloud
+        // Settings -> Player -> Kloud -> Scene details).
         // The full CringeMDB page, for the complete details (the
         // tappable path is CringeGuideAction in the player menu;
         // this line stays as the copyable reference).
