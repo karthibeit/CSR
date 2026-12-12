@@ -3,6 +3,6 @@
  "manifestVersion": 1,
  "name": "Karthi's Plugins",
  "pluginLists": [
-  "https://cdn.jsdelivr.net/gh/karthibeit/CSR@42a6cc4066ed441162e60d044f91e4da147e118f/plugins.json"
+  "https://cdn.jsdelivr.net/gh/karthibeit/CSR@cef6e21a8ce1b02b2795b9f6ce92d635232311f1/plugins.json"
  ]
 }
