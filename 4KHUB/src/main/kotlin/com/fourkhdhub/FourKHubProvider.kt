@@ -417,6 +417,62 @@ class FourKHubProvider : MainAPI() {
     private fun shortUrl(u: String): String =
         u.removePrefix("https://").removePrefix("http://").take(48)
 
+    // v15: some file hosts (files.jiomovies.workers.dev) put the raw
+    // filename in the URL path, spaces and brackets included; the
+    // player rejects those URLs outright. Percent-encode the unsafe
+    // characters, leaving URL structure and existing escapes intact.
+    private fun encodeUrl(u: String): String = buildString(u.length) {
+        for (c in u) {
+            when (c) {
+                ' ' -> append("%20")
+                '[' -> append("%5B")
+                ']' -> append("%5D")
+                '{' -> append("%7B")
+                '}' -> append("%7D")
+                '|' -> append("%7C")
+                '^' -> append("%5E")
+                '"' -> append("%22")
+                '<' -> append("%3C")
+                '>' -> append("%3E")
+                else -> append(c)
+            }
+        }
+    }
+
+    // v15: the 10Gbps button now points at pixel.hubcloud.mov, whose
+    // redirect chain ends on an HTML page (cryptonewz.online/dl.php)
+    // carrying the real file URL in its link parameter. Follow the
+    // chain and unwrap that parameter; fall back to the final URL
+    // when it already looks like a file, else the original href.
+    private suspend fun unwrapPixel(href: String): String {
+        // Follow redirects by hand so a chain ending at the file
+        // itself never downloads the file body.
+        var current = href
+        repeat(6) {
+            val inner = Regex("""[?&]link=([^&]+)""").find(current)
+                ?.groupValues?.get(1)
+                ?.let {
+                    runCatching {
+                        java.net.URLDecoder.decode(it, "UTF-8")
+                    }.getOrNull()
+                }
+                ?.takeIf { it.startsWith("http") }
+            if (inner != null) return inner
+            val loc = try {
+                app.get(current, allowRedirects = false)
+                    .headers["Location"]?.takeIf { it.isNotBlank() }
+            } catch (e: Exception) {
+                null
+            } ?: return if (current != href) current else href
+            current = if (loc.startsWith("http")) loc else {
+                val base = Regex("""^(https?://[^/]+)""").find(current)
+                    ?.groupValues?.get(1).orEmpty()
+                base + "/" + loc.trimStart('/')
+            }
+        }
+        return current
+    }
+
     // v4: Cloudflare. From the user's network, greenmotors.club
     // answers plain HTTP clients with a "Verify you are human"
     // challenge page (confirmed in his Chrome), so no blob ever
@@ -955,7 +1011,8 @@ class FourKHubProvider : MainAPI() {
             // Suspend lambda, not a local fun: in the pinned library
             // newExtractorLink is a suspend function, and Build #39
             // failed calling it from a plain nested fun.
-            val direct: suspend (String, String) -> Unit = { url, server ->
+            val direct: suspend (String, String) -> Unit = { rawUrl, server ->
+                val url = encodeUrl(rawUrl)
                 if (url.isNotBlank() && seen.add(url)) {
                     emitted++
                     emit(
@@ -996,21 +1053,19 @@ class FourKHubProvider : MainAPI() {
                     text.contains("Download File", ignoreCase = true) ->
                         direct(href, "Download")
                     text.contains("pixel", ignoreCase = true) ||
-                        href.contains("pixel.", ignoreCase = true) -> {
-                        // pixel.hubcloud.ist/?id=... redirects to the
-                        // file itself; follow it and emit the target.
+                        text.contains("10Gbps", ignoreCase = true) ||
+                        href.contains("pixel.", ignoreCase = true) ||
+                        href.contains("gpdl.", ignoreCase = true) ->
+                        direct(unwrapPixel(href), "10Gbps Server")
+                    text.contains("T3 Server", ignoreCase = true) -> {
+                        // t3dl.php redirects to the file itself.
                         try {
-                            val resp = app.get(href)
-                            val finalUrl = resp.url.takeIf {
-                                it != href &&
-                                    (it.contains(".mkv", true) ||
-                                        it.contains(".mp4", true) ||
-                                        resp.headers["Content-Type"]
-                                            ?.startsWith("video") == true)
-                            } ?: href
-                            direct(finalUrl, "Pixel Server")
+                            val loc = app.get(href, allowRedirects = false)
+                                .headers["Location"]
+                                ?.takeIf { it.isNotBlank() }
+                            direct(loc ?: href, "T3 Server")
                         } catch (e: Exception) {
-                            direct(href, "Pixel Server")
+                            direct(href, "T3 Server")
                         }
                     }
                     text.contains("Watch Online", ignoreCase = true) &&
