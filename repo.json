@@ -3,6 +3,6 @@
   "description": "CloudStream extension for the 1TamilMV forum \u2014 Tamil, Telugu, Malayalam, Kannada and Hindi releases",
   "manifestVersion": 1,
   "pluginLists": [
-    "https://cdn.jsdelivr.net/gh/karthibeit/CSR@30bd942f06a110788e62847abec0a21b7ccc029f/plugins.json"
+    "https://cdn.jsdelivr.net/gh/karthibeit/CSR@3d5f337bfe836d2e92b5775d1640e6bd184d0b9b/plugins.json"
   ]
 }
