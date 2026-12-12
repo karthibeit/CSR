@@ -88,8 +88,9 @@ class TBSProvider : MainAPI() {
         categories()["adult18"] ?: 72
 
     private suspend fun fetchPosts(params: String): List<WpPost> {
+        // No _fields filter: on this site it strips the embedded
+        // featured media, and every card loses its poster.
         val url = "$mainUrl/wp-json/wp/v2/posts?per_page=24" +
-            "&_fields=title,link,categories,_embedded" +
             "&_embed=wp:featuredmedia&" + params
         val posts: List<WpPost> = jsonMapper.readValue(app.get(url).text)
         return posts
@@ -160,7 +161,6 @@ class TBSProvider : MainAPI() {
     private suspend fun fetchPost(slug: String): WpPost? {
         val url = "$mainUrl/wp-json/wp/v2/posts?slug=" +
             URLEncoder.encode(slug, "UTF-8") +
-            "&_fields=title,content,excerpt,_embedded" +
             "&_embed=wp:featuredmedia"
         val posts: List<WpPost> = jsonMapper.readValue(app.get(url).text)
         return posts.firstOrNull()
