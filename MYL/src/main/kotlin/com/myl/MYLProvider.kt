@@ -378,6 +378,61 @@ class MYLProvider : MainAPI() {
     // HubCloud resolution (ported from the 4KHUB plugin)
     // ------------------------------------------------------------------
 
+    // v9 (ported from 4KHUB v15): some file hosts put the raw
+    // filename in the URL path, spaces and brackets included; the
+    // player rejects those URLs outright. Percent-encode the unsafe
+    // characters, leaving URL structure and existing escapes intact.
+    private fun encodeUrl(u: String): String = buildString(u.length) {
+        for (c in u) {
+            when (c) {
+                ' ' -> append("%20")
+                '[' -> append("%5B")
+                ']' -> append("%5D")
+                '{' -> append("%7B")
+                '}' -> append("%7D")
+                '|' -> append("%7C")
+                '^' -> append("%5E")
+                '"' -> append("%22")
+                '<' -> append("%3C")
+                '>' -> append("%3E")
+                else -> append(c)
+            }
+        }
+    }
+
+    // v9 (ported from 4KHUB v15): the 10Gbps button points at
+    // pixel.hubcloud.mov, whose redirect chain ends on an HTML page
+    // carrying the real file URL in its link parameter. Follow the
+    // chain by hand (so a chain ending at the file itself never
+    // downloads the file body) and unwrap that parameter; fall back
+    // to the final URL, else the original href.
+    private suspend fun unwrapPixel(href: String): String {
+        var current = href
+        repeat(6) {
+            val inner = Regex("""[?&]link=([^&]+)""").find(current)
+                ?.groupValues?.get(1)
+                ?.let {
+                    runCatching {
+                        URLDecoder.decode(it, "UTF-8")
+                    }.getOrNull()
+                }
+                ?.takeIf { it.startsWith("http") }
+            if (inner != null) return inner
+            val loc = try {
+                app.get(current, allowRedirects = false)
+                    .headers["Location"]?.takeIf { it.isNotBlank() }
+            } catch (e: Exception) {
+                null
+            } ?: return if (current != href) current else href
+            current = if (loc.startsWith("http")) loc else {
+                val base = Regex("""^(https?://[^/]+)""").find(current)
+                    ?.groupValues?.get(1).orEmpty()
+                base + "/" + loc.trimStart('/')
+            }
+        }
+        return current
+    }
+
     private fun b64DecodeToString(s: String): String {
         var body = s.replace('-', '+').replace('_', '/')
         while (body.length % 4 != 0) body += "="
@@ -439,9 +494,11 @@ class MYLProvider : MainAPI() {
                 } ?: fallbackQuality
 
             val seen = mutableSetOf<String>()
-            val direct: suspend (String, String) -> Unit = { u, server ->
+            val direct: suspend (String, String) -> Unit = { rawUrl, server ->
+                val u = encodeUrl(rawUrl)
                 if (u.isNotBlank() && seen.add(u)) {
                     emitted++
+                    diag.add("hub: $server link emitted")
                     emit(
                         newExtractorLink(
                             name,
@@ -483,25 +540,36 @@ class MYLProvider : MainAPI() {
                         direct(href, "S3 Server")
                     text.contains("Mega Server", ignoreCase = true) ->
                         direct(href, "Mega Server")
-                    text.contains("10Gbps", ignoreCase = true) ||
-                        href.contains("gpdl", ignoreCase = true) ->
-                        direct(href, "10Gbps")
                     text.contains("Download File", ignoreCase = true) ->
                         direct(href, "Download")
                     text.contains("pixel", ignoreCase = true) ||
-                        href.contains("pixel.", ignoreCase = true) -> {
+                        text.contains("10Gbps", ignoreCase = true) ||
+                        href.contains("pixel.", ignoreCase = true) ||
+                        href.contains("gpdl.", ignoreCase = true) ->
+                        direct(unwrapPixel(href), "10Gbps Server")
+                    text.contains("T3 Server", ignoreCase = true) -> {
+                        // t3dl.php redirects to the file itself.
                         try {
-                            val resp = app.get(href)
-                            val finalUrl = resp.url.takeIf {
-                                it != href &&
-                                    (it.contains(".mkv", true) ||
-                                        it.contains(".mp4", true) ||
-                                        resp.headers["Content-Type"]
-                                            ?.startsWith("video") == true)
-                            } ?: href
-                            direct(finalUrl, "Pixel Server")
+                            val loc = app.get(href, allowRedirects = false)
+                                .headers["Location"]
+                                ?.takeIf { it.isNotBlank() }
+                            direct(loc ?: href, "T3 Server")
                         } catch (e: Exception) {
-                            direct(href, "Pixel Server")
+                            direct(href, "T3 Server")
+                        }
+                    }
+                    text.contains("MGT", ignoreCase = true) ||
+                        href.contains("transfer.it", ignoreCase = true) -> {
+                        // MGT Server: transfer.it share, handled by
+                        // the app's built-in extractor when present.
+                        if (loadExtractor(href, gamerUrl, { }, emit)) {
+                            emitted++
+                            diag.add("hub: MGT Server link emitted")
+                        } else {
+                            diag.add(
+                                "hub: MGT Server (transfer.it) " +
+                                    "extractor found no link"
+                            )
                         }
                     }
                     text.contains("Watch Online", ignoreCase = true) &&
