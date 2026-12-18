@@ -16,7 +16,7 @@
         "version": 16,
         "internalName": "4KHUB",
         "description": "4KHDHub \u2014 movies and web series in 4K/HD (HubCloud/HubDrive links): Hindi, English, Korean, OTT originals, anime and more",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/4KHUB.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/4KHUB.cs3",
         "name": "4KHUB"
     },
     {
@@ -36,7 +36,7 @@
         "version": 2,
         "internalName": "CTV",
         "description": "CastleTV \u2014 movies and series from the Castle catalog with a separate link for every audio language (multi-audio titles are labelled, play those via VLC to pick the language). Castle caps free playback at 720p; 1080p is Castle-premium.",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/CTV.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/CTV.cs3",
         "name": "CTV"
     },
     {
@@ -55,7 +55,7 @@
         "version": 4,
         "internalName": "EIN",
         "description": "Einthusan movies (Tamil, Hindi, Telugu, Malayalam and more) \u2014 adds the site's separate 1080p UHD file as its own link whenever a title has one",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/EIN.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/EIN.cs3",
         "name": "EIN"
     },
     {
@@ -74,7 +74,7 @@
         "version": 7,
         "internalName": "KM",
         "description": "KMMOVIES (kmmovies.autos) \u2014 4K, 10bit, BluRay and dual-audio movies plus web series in Tamil, Hindi, Telugu and more, played from direct file hosts (Pixeldrain, GoFile)",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/KM.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/KM.cs3",
         "name": "KM"
     },
     {
@@ -93,7 +93,7 @@
         "version": 9,
         "internalName": "MYL",
         "description": "MyList \u2014 your own pasted links (HubCloud, HubDrive, Pixeldrain, direct files, stream pages), served from your Raspberry Pi on the home network",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/MYL.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/MYL.cs3",
         "name": "MYL"
     },
     {
@@ -113,7 +113,7 @@
         "version": 9,
         "internalName": "OTM",
         "description": "1TamilMV forum \u2014 Tamil, Telugu, Malayalam, Kannada and Hindi releases (magnet/torrent + direct/file-host links)",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/OTM.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/OTM.cs3",
         "name": "OTM"
     },
     {
@@ -133,7 +133,7 @@
         "version": 1,
         "internalName": "P4U",
         "description": "Play4u (play4u.org) \u2014 movies and series streamed in-app, multi-language audio (Hindi, Tamil, Telugu, Malayalam, Kannada and more) up to 1080p",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/P4U.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/P4U.cs3",
         "name": "P4U"
     },
     {
@@ -153,7 +153,7 @@
         "version": 4,
         "internalName": "TBS",
         "description": "TBS (TamilBlasters) \u2014 Tamil, dubbed and other-language movies and web series (episode-wise) with watch-online streaming and direct 480p/720p/1080p files",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/TBS.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/TBS.cs3",
         "name": "TBS"
     },
     {
@@ -173,7 +173,7 @@
         "version": 1,
         "internalName": "TDL",
         "description": "TamilDhool \u2014 Tamil TV serials and shows (Sun TV, Vijay TV, Zee Tamil, Sony Vizha) with daily episodes and Bigg Boss Tamil live",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/TDL.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/TDL.cs3",
         "name": "TDL"
     },
     {
@@ -192,7 +192,7 @@
         "version": 1,
         "internalName": "TGN",
         "description": "TamilGun \u2014 Tamil HD movies, dubbed movies, web series and Malayalam movies streaming, plus Bigg Boss Tamil live",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/TGN.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/TGN.cs3",
         "name": "TGN"
     },
     {
@@ -212,7 +212,7 @@
         "version": 10,
         "internalName": "TML",
         "description": "1TamilMV Tamil sub-forums as main sections \u2014 PreDVD, WEB-HD, HD-Rips, HDTV, Web Series and more (magnet/torrent + direct/file-host links)",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/TML.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/TML.cs3",
         "name": "TML"
     },
     {
@@ -231,7 +231,7 @@
         "version": 1,
         "internalName": "TY",
         "description": "TamilYogi (tamilyogi.se) \u2014 Tamil and dubbed movies streamed in-app from its embed players (no torrents)",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/TY.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/TY.cs3",
         "name": "TY"
     },
     {
@@ -251,7 +251,7 @@
         "version": 2,
         "internalName": "XD",
         "description": "XDMovies (huh.xdmovies.wtf) \u2014 4K/HD movies and series in Tamil, Hindi, Telugu, Malayalam and more, resolved through HubCloud",
-        "url": "https://raw.githubusercontent.com/karthibeit/CSR/builds/XD.cs3",
+        "url": "https://cdn.jsdelivr.net/gh/karthibeit/CSR@05c34675b1e2e0d6704b04d8b8c7dc5eaf006037/XD.cs3",
         "name": "XD"
     }
 ]
