@@ -1,8 +1,8 @@
 {
   "name": "CSR",
-  "description": "CloudStream extension for the 1TamilMV forum \u2014 Tamil, Telugu, Malayalam, Kannada and Hindi releases",
+  "description": "CloudStream extensions for Tamil, dubbed and other-language movies and web series",
   "manifestVersion": 1,
   "pluginLists": [
-    "https://cdn.jsdelivr.net/gh/karthibeit/CSR@7a38584b729b1a5570859aabcddf269ecbf44a73/plugins.json"
+    "https://cdn.jsdelivr.net/gh/karthibeit/CSR@bfb72c8e0a77a39b27ed4dbbd302ddeba83e0939/plugins.json"
   ]
 }
