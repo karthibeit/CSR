@@ -1,8 +1,8 @@
 // Use an integer for version numbers — bump it on every release.
-version = 3
+version = 4
 
 cloudstream {
-    description = "TBS (TamilBlasters) — Tamil, dubbed and other-language movies with watch-online streaming and direct 480p/720p/1080p files"
+    description = "TBS (TamilBlasters) — Tamil, dubbed and other-language movies and web series (episode-wise) with watch-online streaming and direct 480p/720p/1080p files"
     authors = listOf("Karthi")
 
     /**
@@ -10,7 +10,7 @@ cloudstream {
      */
     status = 3
 
-    tvTypes = listOf("Movie")
+    tvTypes = listOf("Movie", "TvSeries")
 
     language = "ta"
 }

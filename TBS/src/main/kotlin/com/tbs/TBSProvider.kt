@@ -39,7 +39,7 @@ class TBSProvider : MainAPI() {
     override val hasMainPage = true
     override var lang = "ta"
     override val hasDownloadSupport = true
-    override val supportedTypes = setOf(TvType.Movie)
+    override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
     override val mainPage = mainPageOf(
         "latest" to "Latest",
@@ -55,6 +55,16 @@ class TBSProvider : MainAPI() {
     }
 
     private val yearRegex = Regex("""(?:19|20)\d{2}""")
+
+    // Series posts are titled like "Name (2026) S02 EP (01-08)"
+    // or "Name (2026) S01 EP03"; movies never carry that marker.
+    private val seriesTitleRegex = Regex(
+        """\bS\d{1,3}\s*EP\b|\bEP\s*\(?\d+\s*[-\u2013]\s*\d+""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun isSeriesTitle(title: String): Boolean =
+        seriesTitleRegex.containsMatchIn(title)
 
     // ------------------------------------------------------------------
     // WordPress REST catalog
@@ -112,6 +122,14 @@ class TBSProvider : MainAPI() {
         if (categories?.contains(adultId) == true) return null
         val title = cleanText(title?.rendered)
             .takeIf { it.isNotBlank() } ?: return null
+        if (isSeriesTitle(title)) {
+            return newTvSeriesSearchResponse(
+                title, href, TvType.TvSeries
+            ) {
+                this.posterUrl = poster()
+                this.year = yearRegex.find(title)?.value?.toIntOrNull()
+            }
+        }
         return newMovieSearchResponse(title, href, TvType.Movie) {
             this.posterUrl = poster()
             this.year = yearRegex.find(title)?.value?.toIntOrNull()
@@ -160,7 +178,7 @@ class TBSProvider : MainAPI() {
     // ------------------------------------------------------------------
 
     private fun slugOf(url: String): String =
-        url.trimEnd('/').substringAfterLast('/')
+        url.substringBefore('#').trimEnd('/').substringAfterLast('/')
 
     private suspend fun fetchPost(slug: String): WpPost? {
         val url = "$mainUrl/wp-json/wp/v2/posts?slug=" +
@@ -184,11 +202,234 @@ class TBSProvider : MainAPI() {
         val poster = post?.poster()
         val plot = cleanText(post?.excerpt?.rendered)
             .takeIf { it.isNotBlank() }
+        val content = post?.content?.rendered ?: ""
+        val episodesByNumber = if (content.isNotBlank()) {
+            parseEpisodes(content, title)
+        } else {
+            emptyMap()
+        }
+        val realEpisodes = episodesByNumber.keys.count { it > 0 }
+        if (isSeriesTitle(title) || realEpisodes >= 2) {
+            val season = seasonOf(title)
+            val episodes = if (episodesByNumber.isEmpty()) {
+                // Series title but nothing split out: one honest
+                // pack entry carrying every link in the post.
+                listOf(
+                    newEpisode(url) {
+                        this.season = season
+                        this.episode = 1
+                        this.name = "All episodes (pack)"
+                        this.posterUrl = poster
+                    }
+                )
+            } else {
+                episodesByNumber.values
+                    .sortedWith(
+                        compareBy<EpisodeData> { it.number == 0 }
+                            .thenBy { it.number }
+                    )
+                    .map { ep ->
+                        newEpisode(url + "#ep=" + ep.number) {
+                            this.season = season
+                            if (ep.number > 0) {
+                                this.episode = ep.number
+                                this.name = ep.name
+                                    ?: ("Episode " + ep.number)
+                            } else {
+                                this.name = "Pack / extras"
+                            }
+                            this.posterUrl = poster
+                        }
+                    }
+            }
+            return newTvSeriesLoadResponse(
+                title, url, TvType.TvSeries, episodes
+            ) {
+                this.posterUrl = poster
+                this.backgroundPosterUrl = poster
+                this.year = yearRegex.find(title)?.value?.toIntOrNull()
+                this.plot = plot
+            }
+        }
         return newMovieLoadResponse(title, url, TvType.Movie, url) {
             this.posterUrl = poster
             this.backgroundPosterUrl = poster
             this.year = yearRegex.find(title)?.value?.toIntOrNull()
             this.plot = plot
+        }
+    }
+
+
+    // ------------------------------------------------------------------
+    // Web series episodes
+    //
+    // Verified live 2026-12-17 on Call Me Bae S02 EP01-08,
+    // Kireedam S01 EP01-05, Raathiri S01 EP03, Signal S01
+    // EP01-16 and Heart Beat S03 EP01-84: one post holds every
+    // episode. Most posts repeat a heading "Episode - NN name"
+    // followed by that episode's watch-online iframe, newest
+    // episode first; download buttons either sit inside each
+    // episode section or in a trailing block ordered by the
+    // episode number inside each file name (S02E01, EP03).
+    // Signal has no headings at all: its iframes run EP01
+    // upward in the same order as its file buttons (checked:
+    // first embed page carries S01E01, second S01E02).
+    // Raathiri's EP02 section holds files still named EP01, so
+    // a section whose buttons all carry one other episode
+    // number belongs to the section, not the file name.
+    // ------------------------------------------------------------------
+
+    private data class EpisodeData(
+        val number: Int,
+        var name: String? = null,
+        val embeds: MutableList<String> = mutableListOf(),
+        val fileHrefs: MutableList<String> = mutableListOf(),
+        val fileTexts: MutableMap<String, String> = mutableMapOf()
+    )
+
+    private val episodeHeadingRegex = Regex(
+        """^Episode\s*[-\u2013\u2014:]\s*0*(\d{1,3})(?!\d)\s*(.*)$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val fileEpisodeRegex = Regex(
+        """(?:S\d{1,3}[ _-]?E|EP)[ _-]?0*(\d{1,3})(?!\d)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val seasonRegex = Regex(
+        """\bS0*(\d{1,2})\s*EP\b""", RegexOption.IGNORE_CASE
+    )
+    private val episodeRangeRegex = Regex(
+        """\bEP\s*\(?0*(\d{1,3})\s*[-\u2013]\s*0*(\d{1,3})""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun seasonOf(title: String): Int =
+        seasonRegex.find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+
+    /**
+     * Split one post's content into episodes keyed by episode
+     * number. Episode 0 collects pack or extra links that carry
+     * no episode marker. Episodes with no links at all (the
+     * site sometimes lists a heading before uploading) drop out.
+     */
+    private fun parseEpisodes(
+        content: String,
+        title: String
+    ): Map<Int, EpisodeData> {
+        val doc = Jsoup.parse(content, mainUrl)
+        val episodes = LinkedHashMap<Int, EpisodeData>()
+        fun episode(n: Int): EpisodeData =
+            episodes.getOrPut(n) { EpisodeData(n) }
+
+        data class FileEvent(
+            val href: String,
+            val text: String,
+            val fileEp: Int?,
+            val sectionEp: Int?,
+            val segment: Int
+        )
+
+        val fileEvents = mutableListOf<FileEvent>()
+        val orphanEmbeds = mutableListOf<String>()
+        var currentEp: Int? = null
+        var segment = 0
+        var sawHeading = false
+
+        for (el in doc.select("p, h1, h2, h3, h4, iframe[src], a[href]")) {
+            when {
+                el.tagName() == "iframe" -> {
+                    val src = el.attr("src").trim()
+                    if (src.startsWith("http") &&
+                        !src.contains("youtube")
+                    ) {
+                        val ep = currentEp
+                        if (ep != null) {
+                            if (src !in episode(ep).embeds) {
+                                episode(ep).embeds.add(src)
+                            }
+                        } else if (src !in orphanEmbeds) {
+                            orphanEmbeds.add(src)
+                        }
+                    }
+                }
+                el.tagName() == "a" -> {
+                    val href = el.attr("href").trim()
+                    if (href.contains("/files/")) {
+                        val fileName = href.substringAfterLast('/')
+                        val fileEp = fileEpisodeRegex.find(fileName)
+                            ?.groupValues?.get(1)?.toIntOrNull()
+                        fileEvents.add(
+                            FileEvent(
+                                href, el.text(), fileEp, currentEp, segment
+                            )
+                        )
+                    }
+                }
+                else -> {
+                    // Heading candidate: a text block with no
+                    // player or download button inside it.
+                    if (el.select("iframe, a[href]").isNotEmpty()) continue
+                    val m = episodeHeadingRegex.find(el.text().trim())
+                        ?: continue
+                    val n = m.groupValues[1].toIntOrNull() ?: continue
+                    currentEp = n
+                    segment++
+                    sawHeading = true
+                    val epName = m.groupValues[2].trim()
+                    if (epName.isNotBlank() && episode(n).name == null) {
+                        episode(n).name = epName
+                    }
+                }
+            }
+        }
+
+        // Assign download buttons. The file name episode wins,
+        // except a closed section (another heading follows it)
+        // whose buttons all carry one different episode number:
+        // that section's heading is the truth (Raathiri EP02).
+        val lastSegment = segment
+        for ((seg, events) in fileEvents.groupBy { it.segment }) {
+            val sectionEp = events.firstOrNull()?.sectionEp
+            val fileEps = events.mapNotNull { it.fileEp }.distinct()
+            val sectionWins = sawHeading && seg < lastSegment &&
+                sectionEp != null && fileEps.size == 1 &&
+                fileEps.first() != sectionEp &&
+                events.all { it.fileEp != null }
+            for (event in events) {
+                val n = if (sectionWins) {
+                    sectionEp ?: 0
+                } else {
+                    event.fileEp ?: event.sectionEp ?: 0
+                }
+                val ep = episode(n)
+                if (event.href !in ep.fileHrefs) {
+                    ep.fileHrefs.add(event.href)
+                    ep.fileTexts[event.href] = event.text
+                }
+            }
+        }
+
+        // Embeds before any heading (or in heading-free posts)
+        // run in ascending episode order, matching the file
+        // buttons; fall back to the title's EP range.
+        if (orphanEmbeds.isNotEmpty()) {
+            var targets = episodes.keys.filter { it > 0 }.sorted()
+            if (targets.isEmpty()) {
+                val range = episodeRangeRegex.find(title)
+                if (range != null) {
+                    val from = range.groupValues[1].toIntOrNull() ?: 1
+                    val to = range.groupValues[2].toIntOrNull() ?: from
+                    targets = (from..to).toList()
+                }
+            }
+            orphanEmbeds.forEachIndexed { i, src ->
+                val n = targets.getOrNull(i) ?: 0
+                if (src !in episode(n).embeds) episode(n).embeds.add(src)
+            }
+        }
+
+        return episodes.filterValues {
+            it.embeds.isNotEmpty() || it.fileHrefs.isNotEmpty()
         }
     }
 
@@ -372,34 +613,77 @@ class TBSProvider : MainAPI() {
         // Resolvers run concurrently and append stage notes.
         val diag: MutableList<String> =
             java.util.Collections.synchronizedList(mutableListOf())
-        val content = try {
-            fetchPost(slugOf(data))?.content?.rendered
+        val post = try {
+            fetchPost(slugOf(data))
         } catch (e: Exception) {
             null
-        } ?: try {
+        }
+        val content = post?.content?.rendered ?: try {
             diag.add("post content via page HTML (REST missed)")
-            app.get(data).text
+            app.get(data.substringBefore('#')).text
         } catch (e: Exception) {
             diag.add("post fetch failed")
             ""
         }
+        val postTitle = cleanText(post?.title?.rendered)
         val doc = Jsoup.parse(content, mainUrl)
 
+        // Episode data carries the post URL plus an ep marker;
+        // only that episode's embeds and buttons resolve.
+        val episodeFilter = data.substringAfter("#ep=", "")
+            .toIntOrNull()
+        val episodesByNumber = if (episodeFilter != null) {
+            parseEpisodes(content, postTitle)
+        } else {
+            emptyMap()
+        }
+        val episodeData = episodeFilter?.let { episodesByNumber[it] }
+        if (episodeFilter != null && episodeData == null) {
+            diag.add(
+                "episode " + episodeFilter + " not found in post (" +
+                    episodesByNumber.size + " episode(s) parsed)"
+            )
+        }
+
         val embeds = LinkedHashSet<String>()
-        for (f in doc.select("iframe[src]")) {
-            val src = f.attr("src").trim()
-            if (src.startsWith("http") && !src.contains("youtube")) {
-                embeds.add(src)
+        if (episodeFilter != null) {
+            episodeData?.embeds?.let { embeds.addAll(it) }
+        } else {
+            for (f in doc.select("iframe[src]")) {
+                val src = f.attr("src").trim()
+                if (src.startsWith("http") && !src.contains("youtube")) {
+                    embeds.add(src)
+                }
+            }
+        }
+
+        val anchorTexts = mutableMapOf<String, String>()
+        val fileHrefs = mutableListOf<String>()
+        if (episodeFilter != null) {
+            episodeData?.let {
+                fileHrefs.addAll(it.fileHrefs)
+                anchorTexts.putAll(it.fileTexts)
+            }
+        } else {
+            for (a in doc.select("a[href]")) {
+                val href = a.attr("href").trim()
+                if (href.contains("/files/")) {
+                    fileHrefs.add(href)
+                    anchorTexts[href] = a.text()
+                }
             }
         }
 
         val buttonsByUrl = LinkedHashMap<String, FileButton>()
-        for (a in doc.select("a[href]")) {
-            val href = a.attr("href").trim()
-            if (!href.contains("/files/")) continue
-            val fileName = href.substringAfterLast('/')
+        for (rawHref in fileHrefs) {
+            val href = rawHref
+                .replace(" ", "%20")
+                .replace("[", "%5B")
+                .replace("]", "%5D")
+            val anchorText = anchorTexts[rawHref] ?: ""
+            val fileName = rawHref.substringAfterLast('/')
             val quality = Regex("""(\d{3,4})p""")
-                .find(a.text())?.groupValues?.get(1)?.toIntOrNull()
+                .find(anchorText)?.groupValues?.get(1)?.toIntOrNull()
                 ?: Regex("""(\d{3,4})p""")
                     .find(fileName)?.groupValues?.get(1)?.toIntOrNull()
                 ?: continue
@@ -436,7 +720,8 @@ class TBSProvider : MainAPI() {
         )
 
         diag.add(
-            "post parsed: " + embeds.size + " embed(s), " +
+            "post parsed" + (episodeFilter?.let { " ep " + it } ?: "") +
+                ": " + embeds.size + " embed(s), " +
                 buttons.size + " file button(s)"
         )
 
