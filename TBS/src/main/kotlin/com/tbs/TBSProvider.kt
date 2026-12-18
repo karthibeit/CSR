@@ -287,6 +287,14 @@ class TBSProvider : MainAPI() {
         val fileTexts: MutableMap<String, String> = mutableMapOf()
     )
 
+    private data class FileEvent(
+        val href: String,
+        val text: String,
+        val fileEp: Int?,
+        val sectionEp: Int?,
+        val segment: Int
+    )
+
     private val episodeHeadingRegex = Regex(
         """^Episode\s*[-\u2013\u2014:]\s*0*(\d{1,3})(?!\d)\s*(.*)$""",
         RegexOption.IGNORE_CASE
@@ -320,14 +328,6 @@ class TBSProvider : MainAPI() {
         val episodes = LinkedHashMap<Int, EpisodeData>()
         fun episode(n: Int): EpisodeData =
             episodes.getOrPut(n) { EpisodeData(n) }
-
-        data class FileEvent(
-            val href: String,
-            val text: String,
-            val fileEp: Int?,
-            val sectionEp: Int?,
-            val segment: Int
-        )
 
         val fileEvents = mutableListOf<FileEvent>()
         val orphanEmbeds = mutableListOf<String>()
