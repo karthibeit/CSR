@@ -17,8 +17,9 @@ import java.net.URI
 import java.net.URLEncoder
 
 /**
- * TBS — TamilBlasters (1tamilblasters.shop), a WordPress movie
- * site verified live on 2026-12-11. The catalog comes from the
+ * TBS — TamilBlasters (tamilblasters.store since the
+ * 1tamilblasters.shop domain moved there, verified live
+ * 2026-12-30), a WordPress movie site verified 2026-12-11. The catalog comes from the
  * site's own WordPress REST API (posts, categories, search,
  * featured-media posters), which is far steadier than scraping
  * its HTML. Sections are category slugs resolved to ids at
@@ -34,7 +35,7 @@ import java.net.URLEncoder
  * never hardcoded, because those domains rotate.
  */
 class TBSProvider : MainAPI() {
-    override var mainUrl = "https://www.1tamilblasters.shop"
+    override var mainUrl = "https://www.tamilblasters.store"
     override var name = "TBS"
     override val hasMainPage = true
     override var lang = "ta"
@@ -354,7 +355,17 @@ class TBSProvider : MainAPI() {
                 }
                 el.tagName() == "a" -> {
                     val href = el.attr("href").trim()
-                    if (href.contains("/files/")) {
+                    if (href.contains("streamcash.to/watch/")) {
+                        // Player-02 watch link: treat like an embed.
+                        val ep = currentEp
+                        if (ep != null) {
+                            if (href !in episode(ep).embeds) {
+                                episode(ep).embeds.add(href)
+                            }
+                        } else if (href !in orphanEmbeds) {
+                            orphanEmbeds.add(href)
+                        }
+                    } else if (href.contains("/files/")) {
                         val fileName = href.substringAfterLast('/')
                         val fileEp = fileEpisodeRegex.find(fileName)
                             ?.groupValues?.get(1)?.toIntOrNull()
@@ -481,11 +492,66 @@ class TBSProvider : MainAPI() {
         return m3u8Regex.findAll(unpacked).map { it.value }.toList()
     }
 
+    /**
+     * Resolve a Player-02 streamcash watch page. Verified live
+     * 2026-12-30: the page carries a base64 JSON blob
+     * (window.__PCr) whose src field is the HLS master on
+     * cdn.streamcash.to; the CDN path pattern is the fallback.
+     */
+    private suspend fun resolveStreamcash(
+        watchUrl: String,
+        diag: MutableList<String>
+    ): List<ExtractorLink> {
+        var m3u8: String? = null
+        try {
+            val page = app.get(
+                watchUrl, headers = mapOf("Referer" to "$mainUrl/")
+            ).text
+            val blob = Regex("""window\.__PCr='([^']+)'""")
+                .find(page)?.groupValues?.get(1)
+            if (blob != null) {
+                val decoded = String(
+                    android.util.Base64.decode(
+                        blob, android.util.Base64.DEFAULT
+                    )
+                )
+                m3u8 = m3u8Regex.find(decoded)?.value
+            }
+        } catch (e: Exception) {
+            diag.add("player2 fetch failed: " + hostOf(watchUrl))
+        }
+        if (m3u8 == null) {
+            val id = watchUrl.substringAfter("/watch/")
+                .substringBefore('?').substringBefore('/')
+            if (id.isNotBlank()) {
+                m3u8 = "https://cdn.streamcash.to/videos/" +
+                    id + "/index.m3u8"
+            }
+        }
+        val link = m3u8 ?: run {
+            diag.add("player2 gave no stream: " + hostOf(watchUrl))
+            return emptyList()
+        }
+        return listOf(
+            newExtractorLink(
+                name, "Watch Online (Player 2)", link,
+                ExtractorLinkType.M3U8
+            ) {
+                this.referer = watchUrl
+                this.headers = mapOf("Referer" to watchUrl)
+                this.quality = Qualities.Unknown.value
+            }
+        )
+    }
+
     /** Resolve one watch-online embed to HLS links. */
     private suspend fun resolveEmbed(
         embedUrl: String,
         diag: MutableList<String>
     ): List<ExtractorLink> {
+        if (embedUrl.contains("streamcash.to/watch/")) {
+            return resolveStreamcash(embedUrl, diag)
+        }
         val resp = try {
             app.get(embedUrl, headers = mapOf("Referer" to "$mainUrl/"))
         } catch (e: Exception) {
@@ -653,6 +719,12 @@ class TBSProvider : MainAPI() {
                 val src = f.attr("src").trim()
                 if (src.startsWith("http") && !src.contains("youtube")) {
                     embeds.add(src)
+                }
+            }
+            for (a in doc.select("a[href]")) {
+                val href = a.attr("href").trim()
+                if (href.contains("streamcash.to/watch/")) {
+                    embeds.add(href)
                 }
             }
         }
