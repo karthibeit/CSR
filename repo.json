@@ -3,6 +3,6 @@
   "description": "CloudStream extensions for Tamil, dubbed and other-language movies and web series",
   "manifestVersion": 1,
   "pluginLists": [
-    "https://cdn.jsdelivr.net/gh/karthibeit/CSR@9b8484452b9df2ddeac341feb0e8a472fd1b1782/plugins.json"
+    "https://cdn.jsdelivr.net/gh/karthibeit/CSR@6138b9fa3e8d4d109b8b8962c9250bf83ae38254/plugins.json"
   ]
 }
