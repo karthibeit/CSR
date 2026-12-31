@@ -13,7 +13,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import org.jsoup.Jsoup
+import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 import java.net.URLEncoder
 
 /**
@@ -33,6 +35,14 @@ import java.net.URLEncoder
  * signed direct file URL that streams with range requests.
  * The file host's domain is read from the buttons themselves,
  * never hardcoded, because those domains rotate.
+ *
+ * 2026-12-30: the luplaylu/lplaygo embed hosts and both file
+ * hosts went down (Cloudflare 521) and series posts carry no
+ * Player-02 link, so series had no playable route at all.
+ * Every resolved link is therefore validated as media before
+ * it is returned, and a zero-link result returns false with
+ * no pseudo-links: handing the player a diagnostic page URL
+ * as VIDEO only produced a container-unsupported error.
  */
 class TBSProvider : MainAPI() {
     override var mainUrl = "https://www.tamilblasters.store"
@@ -492,6 +502,51 @@ class TBSProvider : MainAPI() {
         return m3u8Regex.findAll(unpacked).map { it.value }.toList()
     }
 
+    /** True when the URL answers as an HLS playlist. */
+    private suspend fun isPlayablePlaylist(
+        url: String,
+        referer: String
+    ): Boolean {
+        return try {
+            val resp = app.get(
+                url, headers = mapOf("Referer" to referer)
+            )
+            resp.code in 200..299 &&
+                resp.text.contains("#EXTM3U")
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * True when a HEAD request answers as media. A 405 (HEAD
+     * unsupported) is inconclusive and keeps the link; an
+     * error status or an HTML/plain error page drops it.
+     */
+    private fun isPlayableFile(url: String, referer: String): Boolean {
+        return try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "HEAD"
+            conn.connectTimeout = 10000
+            conn.readTimeout = 10000
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+            conn.setRequestProperty("Referer", referer)
+            val code = conn.responseCode
+            val type = conn.contentType?.lowercase() ?: ""
+            conn.disconnect()
+            when {
+                code == 405 -> true
+                code !in 200..299 -> false
+                type.contains("text/html") -> false
+                type.contains("text/plain") -> false
+                else -> true
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     /**
      * Resolve a Player-02 streamcash watch page. Verified live
      * 2026-12-30: the page carries a base64 JSON blob
@@ -532,6 +587,10 @@ class TBSProvider : MainAPI() {
             diag.add("player2 gave no stream: " + hostOf(watchUrl))
             return emptyList()
         }
+        if (!isPlayablePlaylist(link, watchUrl)) {
+            diag.add("player2 stream not playable: " + hostOf(link))
+            return emptyList()
+        }
         return listOf(
             newExtractorLink(
                 name, "Watch Online (Player 2)", link,
@@ -558,6 +617,13 @@ class TBSProvider : MainAPI() {
             diag.add("embed fetch failed: " + hostOf(embedUrl))
             return emptyList()
         }
+        if (resp.code !in 200..299) {
+            diag.add(
+                "embed host down (HTTP " + resp.code + "): " +
+                    hostOf(embedUrl)
+            )
+            return emptyList()
+        }
         val links = extractM3u8(resp.text)
         if (links.isEmpty()) {
             diag.add("embed gave no stream: " + hostOf(embedUrl))
@@ -567,6 +633,10 @@ class TBSProvider : MainAPI() {
         val out = mutableListOf<ExtractorLink>()
         for (link in links) {
             if (!seen.add(link.substringBefore("?"))) continue
+            if (!isPlayablePlaylist(link, resp.url)) {
+                diag.add("embed stream not playable: " + hostOf(link))
+                continue
+            }
             out.add(
                 newExtractorLink(
                     name, "Watch Online", link, ExtractorLinkType.M3U8
@@ -610,7 +680,15 @@ class TBSProvider : MainAPI() {
         diag: MutableList<String>
     ): ExtractorLink? {
         return try {
-            val page1 = app.get(button.filesUrl).text
+            val resp1 = app.get(button.filesUrl)
+            if (resp1.code !in 200..299) {
+                diag.add(
+                    "file host down (HTTP " + resp1.code + "): " +
+                        hostOf(button.filesUrl)
+                )
+                return null
+            }
+            val page1 = resp1.text
             val hop2 = findHop(page1, button.filesUrl, "/download/")
                 ?: run {
                     diag.add(
@@ -630,6 +708,14 @@ class TBSProvider : MainAPI() {
                     )
                     return null
                 }
+            if (!isPlayableFile(finalUrl, hop2)) {
+                diag.add(
+                    "file " + button.quality +
+                        "p final link not playable: " +
+                        hostOf(finalUrl)
+                )
+                return null
+            }
             val label = button.quality.toString() + "p " +
                 (if (button.hevc) "HEVC" else "x264") +
                 (if (button.sizeLabel.isNotBlank()) {
@@ -811,19 +897,12 @@ class TBSProvider : MainAPI() {
 
         val all = fileLinks + embedLinks
         if (all.isEmpty()) {
-            // Surface the stage notes as link names so a silent
-            // zero-link result cannot reach the user unexplained.
-            for (line in diag) {
-                callback.invoke(
-                    newExtractorLink(
-                        name, "TBS diag: $line", data,
-                        ExtractorLinkType.VIDEO
-                    ) {
-                        this.quality = Qualities.Unknown.value
-                    }
-                )
-            }
-            return diag.isNotEmpty()
+            // Honest zero-link result. Diagnostic notes stay in
+            // diag only: returning them as playable VIDEO links
+            // made the player try to parse the post page and
+            // fail with a container-unsupported error instead
+            // of a plain no-links message.
+            return false
         }
         for (link in all) callback.invoke(link)
         return true
